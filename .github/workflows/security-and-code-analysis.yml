@@ -7,9 +7,14 @@ on:
     types: [ opened, synchronize, reopened ]
     branches: [ "main" ]
   schedule:
-    # Run every Sunday at midnight to catch newly disclosed CVEs
-    - cron: '0 0 * * 0'
+    # Run every Sunday at midnight UTC to catch newly disclosed CVEs
+    - cron: '0/5 0 * * *'
   workflow_dispatch:
+
+# Cancel outdated PR runs when new commits are pushed
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -18,40 +23,85 @@ permissions:
 jobs:
   dependency-check:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout Code
         uses: actions/checkout@v6
 
+      - name: Cache Maven & OWASP NVD Database
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-owasp-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-owasp-
+
       - name: Run Java Setup & Security Audit
         uses: ./.github/actions/setup-java-security
         with:
-            java-version: '25'
-            fail-on-error: 'false'
+          java-version: '25'
+          fail-on-error: 'false'
 
-      # OWASP Dependency-Check plugin run via Maven
       - name: Maven Dependency Security Audit
-        run: mvn org.owasp:dependency-check-maven:check -B -DfailOnError=false
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: >
+          mvn org.owasp:dependency-check-maven:check
+          -B -T 1C
+          -Dformats=HTML,SARIF
+          -DfailBuildOnCVSS=7
+          -DnvdApiKey=${NVD_API_KEY}
 
-      - name: Upload Security Report
+      - name: Upload OWASP SARIF to GitHub Security Tab
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: target/dependency-check-report.sarif
+          category: owasp-dependency-check
+
+      - name: Upload HTML Security Report
         uses: actions/upload-artifact@v7
         if: always()
         with:
           name: dependency-check-report
           path: target/dependency-check-report.html
+          retention-days: 14
 
   codeql-analysis:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
     steps:
       - name: Checkout Code
         uses: actions/checkout@v6
+
+      - name: Cache Maven Dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-
+
+      - name: Setup JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '25'
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3
         with:
           languages: java
+          queries: security-extended
 
-      - name: Autobuild Java Project
-        uses: github/codeql-action/autobuild@v3
+      - name: Build Project for CodeQL Tracing
+        run: mvn clean test-compile -B -T 1C -DskipTests
 
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:java"
