@@ -11,20 +11,18 @@ on:
     - cron: '0 0 * * 0'
   workflow_dispatch:
 
-# Cancel outdated PR runs when new commits are pushed
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  contents: write
+  contents: read
   security-events: write
 
 jobs:
   dependency-submission:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Submit dependency graph on pushes to main and scheduled runs (not PRs)
     if: github.event_name != 'pull_request'
     permissions:
       contents: write
@@ -75,21 +73,21 @@ jobs:
 
       - name: Maven Dependency Security Audit
         run: >
-          mvn org.owasp:dependency-check-maven:check
+          mvn org.owasp:dependency-check-maven:12.1.0:check
           -B -T 1C
           -Dformats=HTML,SARIF
           -DfailBuildOnCVSS=7
 
       - name: Upload OWASP SARIF to GitHub Security Tab
-        uses: github/codeql-action/upload-sarif@v3
-        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        if: always() && hashFiles('target/dependency-check-report.sarif') != ''
         with:
           sarif_file: target/dependency-check-report.sarif
           category: owasp-dependency-check
 
       - name: Upload HTML Security Report
         uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && hashFiles('target/dependency-check-report.html') != ''
         with:
           name: dependency-check-report
           path: target/dependency-check-report.html
@@ -121,7 +119,7 @@ jobs:
           java-version: '25'
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@v4
         with:
           languages: java
           queries: security-extended
@@ -130,6 +128,6 @@ jobs:
         run: mvn clean test-compile -B -T 1C -DskipTests
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@v4
         with:
           category: "/language:java"
