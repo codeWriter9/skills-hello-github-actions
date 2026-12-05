@@ -17,13 +17,44 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  contents: read
+  contents: write
   security-events: write
 
 jobs:
+  dependency-submission:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Submit dependency graph on pushes to main and scheduled runs (not PRs)
+    if: github.event_name != 'pull_request'
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v6
+
+      - name: Cache Maven Dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
+          restore-keys: |
+            ${{ runner.os }}-maven-
+
+      - name: Setup JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
+      - name: Submit Maven Dependency Graph to GitHub
+        uses: advanced-security/maven-dependency-submission-action@v4
+
   dependency-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - name: Checkout Code
         uses: actions/checkout@v6
@@ -43,14 +74,11 @@ jobs:
           fail-on-error: 'false'
 
       - name: Maven Dependency Security Audit
-        env:
-          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
         run: >
           mvn org.owasp:dependency-check-maven:check
           -B -T 1C
           -Dformats=HTML,SARIF
           -DfailBuildOnCVSS=7
-          -DnvdApiKey=${NVD_API_KEY}
 
       - name: Upload OWASP SARIF to GitHub Security Tab
         uses: github/codeql-action/upload-sarif@v3
